@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15 minutes de culture</title>
+<style>
+:root{--bg:#faf8f4;--card:#fff;--tx:#1f1d1a;--mut:#6f6a62;--ac:#b4472b;--ok:#2d7a4b;--ko:#b3261e;--bd:#e4dfd6}
+@media (prefers-color-scheme:dark){:root{--bg:#171614;--card:#222120;--tx:#f1eee8;--mut:#9d978d;--ac:#e07a5f;--ok:#6fcf97;--ko:#f28b82;--bd:#3a3834}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:17px/1.5 Georgia,'Times New Roman',serif}
+main{max-width:640px;margin:0 auto;padding:32px 18px 60px}
+h1{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:var(--mut);margin:0 0 28px;font-weight:600}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:26px}
+.tag{font:600 12px/1 system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--ac)}
+.topic{font-size:32px;line-height:1.2;margin:12px 0 22px}
+button,.btn{font:600 16px system-ui,sans-serif;background:var(--ac);color:#fff;border:0;border-radius:10px;padding:13px 22px;cursor:pointer;text-decoration:none;display:inline-block}
+button.sec,.btn.sec{background:transparent;color:var(--tx);border:1px solid var(--bd)}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.timer{font:600 64px/1 ui-monospace,Menlo,monospace;margin:18px 0;font-variant-numeric:tabular-nums}
+.mut{color:var(--mut);font-size:15px}
+.q{margin:0 0 26px}.q p{margin:0 0 10px;font-weight:600}
+.opt{display:block;width:100%;text-align:left;background:transparent;color:var(--tx);border:1px solid var(--bd);margin:0 0 8px;font:16px system-ui,sans-serif;font-weight:400}
+.opt.sel{border-color:var(--ac);box-shadow:inset 0 0 0 1px var(--ac)}
+input[type=text]{width:100%;font:16px system-ui,sans-serif;padding:12px;border-radius:10px;border:1px solid var(--bd);background:transparent;color:var(--tx)}
+.ok{color:var(--ok)}.ko{color:var(--ko)}.expl{font-size:15px;color:var(--mut);margin-top:6px}
+.score{font-size:48px;margin:4px 0 14px}
+</style>
+</head>
+<body>
+<main>
+<h1>15 minutes de culture · <span id="date"></span></h1>
+<div class="card" id="app">Chargement…</div>
+</main>
+<script>
+"use strict";
+const $app = document.getElementById("app");
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+const pad = n => String(n).padStart(2, "0");
+const now = new Date();
+const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+document.getElementById("date").textContent = now.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+const DURATION = 15 * 60 * 1000;
+
+// Création d'éléments sans innerHTML (pas de risque d'injection)
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el[k] = v;
+  }
+  for (const c of kids.flat()) if (c != null) el.append(c);
+  return el;
+}
+function render(...nodes) { $app.replaceChildren(...nodes.flat()); }
+
+// Sujet du jour : mélange déterministe (graine fixe) puis index = numéro du jour
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function topicOfDay(list) {
+  const idx = list.map((_, i) => i), rnd = mulberry32(20260101);
+  for (let i = idx.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+  const day = Math.floor((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(2026, 0, 1)) / 864e5);
+  return list[idx[((day % idx.length) + idx.length) % idx.length]];
+}
+
+// Comparaison des réponses courtes : sans accents, majuscules ni ponctuation, tolérance d'1 faute
+const norm = s => String(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+function isCorrect(q, given) {
+  const g = norm(given); if (!g) return false;
+  return [q.answer, ...(q.alt || [])].map(norm).some(a => g === a || (a.length >= 6 && lev(g, a) <= 1));
+}
+
+let topic, state, tick;
+function save() { LS.set("state", state); }
+
+function home() {
+  const streak = computeStreak();
+  render(
+    h("div", { class: "tag" }, topic.d),
+    h("div", { class: "topic" }, topic.t),
+    h("p", { class: "mut" }, "Tu as 15 minutes pour comprendre de quoi il s'agit : dates, acteurs, causes, conséquences. Puis un quiz de 8 questions."),
+    h("div", { class: "row" }, h("button", { onclick: startTimer }, "Commencer les 15 minutes")),
+    streak ? h("p", { class: "mut" }, `Série en cours : ${streak} jour${streak > 1 ? "s" : ""}`) : null
+  );
+}
+
+function startTimer() { state.endAt = Date.now() + DURATION; state.phase = "timer"; save(); timerView(); }
+
+function timerView() {
+  const out = h("div", { class: "timer" }), msg = h("p", { class: "mut" });
+  const btn = h("button", { onclick: quizView }, "Passer au quiz");
+  render(
+    h("div", { class: "tag" }, "Recherche en cours"),
+    h("div", { class: "topic" }, topic.t),
+    out, msg,
+    h("div", { class: "row" },
+      h("a", { class: "btn sec", href: "https://fr.wikipedia.org/w/index.php?search=" + encodeURIComponent(topic.t), target: "_blank", rel: "noopener" }, "Ouvrir Wikipédia"),
+      btn)
+  );
+  clearInterval(tick);
+  const update = () => {
+    const left = Math.max(0, state.endAt - Date.now()), s = Math.ceil(left / 1000);
+    out.textContent = `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+    document.title = left ? `${out.textContent} · ${topic.t}` : "Temps écoulé !";
+    msg.textContent = left ? "Prends des notes, tu ne pourras pas les consulter pendant le quiz." : "Temps écoulé : place au quiz.";
+    if (!left) clearInterval(tick);
+  };
+  update(); tick = setInterval(update, 250);
+}
+
+async function quizView() {
+  clearInterval(tick); document.title = "Quiz · " + topic.t;
+  state.phase = "quiz"; save();
+  if (!state.quiz) {
+    render(h("p", {}, "Préparation du quiz…"));
+    try {
+      const r = await fetch("/api/quiz", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ topic: topic.t }) });
+      if (!r.ok) throw new Error();
+      state.quiz = (await r.json()).questions; save();
+    } catch (e) {
+      return render(h("p", { class: "ko" }, "Le quiz n'a pas pu être généré."), h("div", { class: "row" }, h("button", { onclick: quizView }, "Réessayer")));
+    }
+  }
+  const answers = {};
+  const blocks = state.quiz.map((q, i) => {
+    const box = h("div", { class: "q" }, h("p", {}, `${i + 1}. ${q.q}`));
+    if (q.type === "qcm") {
+      q.choices.forEach((c, k) => {
+        const b = h("button", { class: "opt", onclick: () => { answers[i] = k; box.querySelectorAll(".opt").forEach(x => x.classList.remove("sel")); b.classList.add("sel"); } }, c);
+        box.append(b);
+      });
+    } else {
+      box.append(h("input", { type: "text", placeholder: "Un seul mot ou nom", autocomplete: "off", oninput: e => answers[i] = e.target.value }));
+    }
+    return box;
+  });
+  render(h("div", { class: "tag" }, "Quiz"), h("div", { class: "topic" }, topic.t), blocks,
+    h("button", { onclick: () => finish(answers) }, "Valider mes réponses"));
+}
+
+function finish(answers) {
+  state.phase = "done";
+  const results = state.quiz.map((q, i) => q.type === "qcm" ? answers[i] === q.answer : isCorrect(q, answers[i] || ""));
+  state.score = results.filter(Boolean).length;
+  const hist = LS.get("history", {}); hist[today] = state.score; LS.set("history", hist); save();
+  const items = state.quiz.map((q, i) => h("div", { class: "q" },
+    h("p", {}, `${i + 1}. ${q.q}`),
+    h("div", { class: results[i] ? "ok" : "ko" },
+      (results[i] ? "✓ " : "✗ ") + "Réponse : " + (q.type === "qcm" ? q.choices[q.answer] : q.answer)),
+    q.explication ? h("div", { class: "expl" }, q.explication) : null));
+  render(h("div", { class: "tag" }, "Résultat"), h("div", { class: "score" }, `${state.score} / ${state.quiz.length}`), items,
+    h("p", { class: "mut" }, "Reviens demain pour un nouveau sujet."));
+}
+
+function computeStreak() {
+  const hist = LS.get("history", {}); let n = 0, d = new Date(now);
+  if (!hist[today]) d.setDate(d.getDate() - 1);
+  for (;;) { const k = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; if (!(k in hist)) break; n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+
+(async function init() {
+  try {
+    const list = await (await fetch("topics.json")).json();
+    topic = topicOfDay(list);
+  } catch (e) { return render(h("p", { class: "ko" }, "Impossible de charger les sujets.")); }
+  state = LS.get("state", null);
+  if (!state || state.date !== today) { state = { date: today, phase: "home" }; save(); }
+  if (state.phase === "timer") timerView();
+  else if (state.phase === "quiz") quizView();
+  else if (state.phase === "done") render(h("div", { class: "tag" }, "Déjà fait aujourd'hui"), h("div", { class: "topic" }, topic.t), h("div", { class: "score" }, `${state.score} / ${state.quiz.length}`), h("p", { class: "mut" }, "Reviens demain pour un nouveau sujet."));
+  else home();
+})();
+</script>
+</body>
+</html>
